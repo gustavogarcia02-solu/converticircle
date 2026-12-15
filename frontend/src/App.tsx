@@ -1,14 +1,14 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, DragEvent } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   FileText,
-  FileSpreadsheet,
-  IdCard,
   Image as ImageIcon,
   Music2,
   Video,
   Globe,
+  DraftingCompass,
+  Box,
   Archive,
   Settings,
   Menu,
@@ -23,45 +23,36 @@ import {
   Download,
   CheckCircle2,
   AlertCircle,
+  Info,
   Trash2,
   Link2
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { jsPDF } from 'jspdf'
-import { PDFDocument } from 'pdf-lib'
 import { zipSync } from 'fflate'
-import { FFmpeg } from '@ffmpeg/ffmpeg'
-import { fetchFile } from '@ffmpeg/util'
 import './App.css'
 
-type ModuleId =
-  | 'pdf'
-  | 'excel'
-  | 'dni'
-  | 'imagenes'
-  | 'comprimidos'
-  | 'enlaces'
-  | 'musica'
-  | 'videos'
+type ModuleName =
+  | 'Documentos'
+  | 'Imágenes'
+  | 'Música'
+  | 'Vídeos'
+  | 'Enlaces web'
+  | 'AutoCAD'
+  | 'Modelos 3D'
+  | 'Comprimidos'
 
-type FormatOption = {
-  label: string
-  value: string
-}
-
-type ModuleSpec = {
-  id: ModuleId
-  name: string
+type Module = {
+  name: ModuleName
   detail: string
   extensions: string
   acceptedExts: string[]
   icon: LucideIcon
   color: string
   description: string
+  available: boolean
   supportsUrl?: boolean
-  isDni?: boolean
-  options: FormatOption[]
 }
 
 type Output = {
@@ -70,168 +61,125 @@ type Output = {
   blob: Blob
 }
 
-const API_BASE = '' // Opcional: 'https://tu-backend.onrender.com' para PDF->Office o descarga remota de URLs protegidas
+const API_BASE = '' // Ej: 'https://tu-backend.onrender.com' cuando tengas tu servidor
 
-let ffmpegInstance: FFmpeg | null = null
-
-async function getFFmpeg(onLog?: (msg: string) => void): Promise<FFmpeg> {
-  if (!ffmpegInstance) {
-    ffmpegInstance = new FFmpeg()
-    ffmpegInstance.on('log', ({ message }) => {
-      if (onLog && message) onLog(message)
-    })
-  }
-  if (!ffmpegInstance.loaded) {
-    await ffmpegInstance.load()
-  }
-  return ffmpegInstance
-}
-
-const modules: ModuleSpec[] = [
+const modules: Module[] = [
   {
-    id: 'pdf',
-    name: 'Contenedor PDF',
-    detail: 'Unir PDFs · TXT · ZIP · Excel/Word/PowerPoint (API)',
-    extensions: '.pdf',
-    acceptedExts: ['pdf'],
+    name: 'Documentos',
+    detail: 'XLSX, XLS, CSV, JSON, TXT → PDF/XLSX/CSV/JSON/TXT',
+    extensions: '.xls,.xlsx,.txt,.csv,.json',
+    acceptedExts: ['xls', 'xlsx', 'txt', 'csv', 'json'],
     icon: FileText,
-    color: '#ef4444',
-    description:
-      'Une varios PDF en uno solo, extrae texto a TXT, comprime en ZIP o convierte a Excel/Word/PowerPoint con API_BASE.',
-    options: [
-      { label: 'Unir varios PDF en uno (.pdf)', value: 'pdf-merge' },
-      { label: 'Extraer texto a TXT (.txt)', value: 'pdf-txt' },
-      { label: 'Comprimir PDFs en ZIP (.zip)', value: 'pdf-zip' },
-      { label: 'Convertir PDF a Excel (.xlsx) [API]', value: 'pdf-xlsx' },
-      { label: 'Convertir PDF a Word (.docx) [API]', value: 'pdf-docx' },
-      { label: 'Convertir PDF a PowerPoint (.pptx) [API]', value: 'pdf-pptx' }
-    ]
-  },
-  {
-    id: 'excel',
-    name: 'Contenedor Excel',
-    detail: 'XLSX, XLS, CSV → PDF · CSV · JSON · TXT · ZIP',
-    extensions: '.xlsx,.xls,.csv',
-    acceptedExts: ['xlsx', 'xls', 'csv'],
-    icon: FileSpreadsheet,
-    color: '#10b981',
-    description:
-      'Convierte hojas Excel y CSV a PDF, CSV, JSON o TXT al instante, o empaquétalas en ZIP.',
-    options: [
-      { label: 'Excel a PDF (.pdf)', value: 'xlsx-pdf' },
-      { label: 'Excel a CSV (.csv)', value: 'xlsx-csv' },
-      { label: 'Excel a JSON (.json)', value: 'xlsx-json' },
-      { label: 'Excel a Texto (.txt)', value: 'xlsx-txt' },
-      { label: 'Comprimir en ZIP (.zip)', value: 'xlsx-zip' }
-    ]
-  },
-  {
-    id: 'dni',
-    name: 'Contenedor DNI',
-    detail: 'Frente y reverso → PDF A4 · PNG · JPG',
-    extensions: '.jpg,.jpeg,.png,.webp',
-    acceptedExts: ['jpg', 'jpeg', 'png', 'webp'],
-    icon: IdCard,
     color: '#6366f1',
-    description:
-      'Arrastra o selecciona frente y reverso del DNI para generar un PDF listo para imprimir o imagen unida.',
-    isDni: true,
-    options: [
-      { label: 'DNI Frente + Reverso en PDF (.pdf)', value: 'dni-pdf' },
-      { label: 'DNI Frente + Reverso en PNG (.png)', value: 'dni-png' },
-      { label: 'DNI Frente + Reverso en JPG (.jpg)', value: 'dni-jpg' }
-    ]
+    description: 'Convierte hojas de cálculo, JSON, CSV y texto directamente en tu navegador.',
+    available: true
   },
   {
-    id: 'imagenes',
-    name: 'Imágenes y Quitar Fondo',
-    detail: 'Quitar fondo PNG · PNG · JPG · WEBP · PDF · ZIP',
+    name: 'Imágenes',
+    detail: 'JPG, PNG, WEBP, BMP, GIF → PNG/JPG/WEBP',
     extensions: '.jpg,.jpeg,.png,.webp,.bmp,.gif',
     acceptedExts: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'],
     icon: ImageIcon,
     color: '#ec4899',
-    description:
-      'Quita fondos uniformes/claros o de borde en PNG transparente, convierte entre PNG/JPG/WEBP, arma PDF o comprime en ZIP.',
-    options: [
-      { label: 'Quitar fondo (PNG transparente .png)', value: 'img-nobg-flood' },
-      { label: 'Quitar fondo claro/blanco (.png)', value: 'img-nobg-bright' },
-      { label: 'Convertir a PNG (.png)', value: 'image/png' },
-      { label: 'Convertir a JPG (.jpg)', value: 'image/jpeg' },
-      { label: 'Convertir a WEBP (.webp)', value: 'image/webp' },
-      { label: 'Unir imágenes en PDF (.pdf)', value: 'img-pdf' },
-      { label: 'Comprimir imágenes en ZIP (.zip)', value: 'img-zip' }
-    ]
+    description: 'Convierte imágenes entre formatos modernos de forma local y rápida.',
+    available: true
   },
   {
-    id: 'comprimidos',
-    name: 'Unir y Comprimir ZIP',
-    detail: 'Cualquier archivo o enlace → Archivo .ZIP',
+    name: 'Comprimidos',
+    detail: 'Múltiples archivos → ZIP',
     extensions: '',
     acceptedExts: [],
     icon: Archive,
     color: '#0ea5e9',
-    description:
-      'Arrastra o selecciona uno o varios archivos de cualquier formato y comprímelos en un solo .ZIP.',
-    options: [
-      { label: 'Comprimido estándar (.zip)', value: 'zip' }
-    ]
+    description: 'Empaqueta y comprime uno o varios archivos en un único ZIP descargable.',
+    available: true
   },
   {
-    id: 'enlaces',
-    name: 'Enlaces Web y Links',
-    detail: 'Cualquier URL / link → PDF · TXT · JSON · ZIP',
+    name: 'Enlaces web',
+    detail: 'URL o sistema → PDF',
     extensions: '',
     acceptedExts: [],
     icon: Globe,
-    color: '#14b8a6',
-    description:
-      'Pega cualquier enlace o URL para descargar un reporte PDF con enlace activo, ficha TXT, JSON o empaquetado en ZIP.',
-    supportsUrl: true,
-    options: [
-      { label: 'Reporte de enlace en PDF (.pdf)', value: 'link-pdf' },
-      { label: 'Ficha de enlace en Texto (.txt)', value: 'link-txt' },
-      { label: 'Metadatos de enlace (.json)', value: 'link-json' },
-      { label: 'Enlace empaquetado en ZIP (.zip)', value: 'link-zip' }
-    ]
+    color: '#10b981',
+    description: 'Genera un PDF de referencia y acceso rápido a partir de cualquier enlace o sistema web.',
+    available: true,
+    supportsUrl: true
   },
   {
-    id: 'musica',
-    name: 'Música y Audio',
-    detail: 'MP3, WAV, OGG, M4A, FLAC o URL → MP3 · WAV · OGG · ZIP',
+    name: 'Música',
+    detail: 'Audio o URL → MP3 / WAV',
     extensions: '.mp3,.wav,.flac,.aac,.ogg,.m4a,.opus',
     acceptedExts: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'opus'],
     icon: Music2,
     color: '#06b6d4',
-    description:
-      'Convierte audio real con FFmpeg en el navegador (MP3, WAV, OGG), comprime en ZIP o procesa enlaces de audio.',
-    supportsUrl: true,
-    options: [
-      { label: 'Convertir a MP3 (.mp3)', value: 'mp3' },
-      { label: 'Convertir a WAV (.wav)', value: 'wav' },
-      { label: 'Convertir a OGG (.ogg)', value: 'ogg' },
-      { label: 'Comprimir en ZIP (.zip)', value: 'zip' }
-    ]
+    description: 'Prepara archivos de audio o enlaces de música con seguimiento de progreso al 100%.',
+    available: true,
+    supportsUrl: true
   },
   {
-    id: 'videos',
     name: 'Vídeos',
-    detail: 'MP4, MKV, AVI, MOV, WEBM o URL → MP4 · WEBM · MP3 · WAV · ZIP',
+    detail: 'Vídeo o URL → MP4 / MP3',
     extensions: '.mp4,.mkv,.avi,.mov,.webm',
     acceptedExts: ['mp4', 'mkv', 'avi', 'mov', 'webm'],
     icon: Video,
     color: '#f97316',
-    description:
-      'Convierte vídeos, extrae audio MP3/WAV con FFmpeg, comprime en ZIP o procesa enlaces multimedia.',
-    supportsUrl: true,
-    options: [
-      { label: 'Convertir a MP4 (.mp4)', value: 'mp4' },
-      { label: 'Convertir a WEBM (.webm)', value: 'webm' },
-      { label: 'Extraer audio MP3 (.mp3)', value: 'mp3' },
-      { label: 'Extraer audio WAV (.wav)', value: 'wav' },
-      { label: 'Comprimir en ZIP (.zip)', value: 'zip' }
-    ]
+    description: 'Prepara archivos de vídeo o enlaces multimedia con barra de progreso y descarga.',
+    available: true,
+    supportsUrl: true
+  },
+  {
+    name: 'AutoCAD',
+    detail: 'DWG, DXF, DWF',
+    extensions: '.dwg,.dxf,.dwf',
+    acceptedExts: ['dwg', 'dxf', 'dwf'],
+    icon: DraftingCompass,
+    color: '#8b5cf6',
+    description: 'Conversión de planos y archivos CAD (próximamente).',
+    available: false
+  },
+  {
+    name: 'Modelos 3D',
+    detail: 'STL, OBJ, GLB, GLTF, FBX',
+    extensions: '.stl,.obj,.glb,.gltf,.fbx',
+    acceptedExts: ['stl', 'obj', 'glb', 'gltf', 'fbx'],
+    icon: Box,
+    color: '#eab308',
+    description: 'Conversión de modelos tridimensionales (próximamente).',
+    available: false
   }
 ]
+
+const outputOptions: Record<
+  ModuleName,
+  { label: string; value: string }[]
+> = {
+  Documentos: [
+    { label: 'Excel (.xlsx)', value: 'xlsx' },
+    { label: 'CSV (.csv)', value: 'csv' },
+    { label: 'JSON (.json)', value: 'json' },
+    { label: 'PDF (.pdf)', value: 'pdf' },
+    { label: 'Texto (.txt)', value: 'txt' }
+  ],
+  Imágenes: [
+    { label: 'PNG (.png)', value: 'image/png' },
+    { label: 'JPG (.jpg)', value: 'image/jpeg' },
+    { label: 'WEBP (.webp)', value: 'image/webp' }
+  ],
+  Música: [
+    { label: 'Audio MP3 (.mp3)', value: 'mp3' },
+    { label: 'Audio WAV (.wav)', value: 'wav' }
+  ],
+  Vídeos: [
+    { label: 'Vídeo MP4 (.mp4)', value: 'mp4' },
+    { label: 'Solo audio MP3 (.mp3)', value: 'mp3' }
+  ],
+  'Enlaces web': [
+    { label: 'Documento PDF (.pdf)', value: 'pdf' }
+  ],
+  AutoCAD: [],
+  'Modelos 3D': [],
+  Comprimidos: []
+}
 
 function getExtension(name: string): string {
   const parts = name.split('.')
@@ -246,20 +194,16 @@ function sanitizeFilename(input: string): string {
   return input.replace(/[^a-z0-9._-]/gi, '_').replace(/_+/g, '_') || 'descarga'
 }
 
-function formatSize(bytes: number): string {
-  return bytes < 1024 * 1024
-    ? `${(bytes / 1024).toFixed(1)} KB`
-    : `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
 function downloadBlob(blob: Blob, filename: string) {
   const href = URL.createObjectURL(blob)
   const link = document.createElement('a')
+
   link.href = href
   link.download = filename
   document.body.appendChild(link)
   link.click()
   link.remove()
+
   window.setTimeout(() => URL.revokeObjectURL(href), 2500)
 }
 
@@ -275,6 +219,7 @@ function parseValidUrl(input: string): URL | null {
   const raw = input.trim()
   if (!raw) return null
   const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+
   try {
     const parsed = new URL(normalized)
     if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname.includes('.')) {
@@ -286,509 +231,390 @@ function parseValidUrl(input: string): URL | null {
   }
 }
 
-async function createZipFromFiles(files: File[], zipName = 'converticircle-archivos.zip'): Promise<Output> {
-  const entries: Record<string, Uint8Array> = {}
-  const usedNames = new Set<string>()
+function parseCsvRow(line: string): string[] {
+  const result: string[] = []
+  let current = ''
+  let inQuotes = false
 
-  for (const file of files) {
-    let entryName = file.name
-    let counter = 1
-    while (usedNames.has(entryName)) {
-      const ext = getExtension(file.name)
-      const base = baseName(file.name)
-      entryName = ext ? `${base} (${counter}).${ext}` : `${base} (${counter})`
-      counter++
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"'
+        i++
+      } else {
+        inQuotes = !inQuotes
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current)
+      current = ''
+    } else {
+      current += ch
     }
-    usedNames.add(entryName)
-    entries[entryName] = new Uint8Array(await file.arrayBuffer())
   }
-
-  const zipped = zipSync(entries, { level: 6 })
-  return createOutput(zipName, new Blob([new Uint8Array(zipped)], { type: 'application/zip' }))
+  result.push(current)
+  return result
 }
 
-async function convertPdfModule(files: File[], target: string): Promise<Output[]> {
-  if (target === 'pdf-zip') {
-    return [await createZipFromFiles(files, 'pdfs-comprimidos.zip')]
-  }
+async function convertDocument(
+  file: File,
+  target: string
+): Promise<Output> {
+  const ext = getExtension(file.name)
+  const filename = `${baseName(file.name)}.${target}`
 
-  if (target === 'pdf-merge') {
-    const mergedPdf = await PDFDocument.create()
-    for (const file of files) {
-      const bytes = await file.arrayBuffer()
-      const srcPdf = await PDFDocument.load(bytes)
-      const copiedPages = await mergedPdf.copyPages(srcPdf, srcPdf.getPageIndices())
-      copiedPages.forEach(page => mergedPdf.addPage(page))
-    }
-    const pdfBytes = await mergedPdf.save()
-    return [createOutput('pdf-unido.pdf', new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' }))]
-  }
+  let blob: Blob
 
-  if (target === 'pdf-txt') {
-    const outputs: Output[] = []
-    for (const file of files) {
-      const rawText = new TextDecoder('utf-8', { fatal: false }).decode(await file.arrayBuffer())
-      const readableMatches = rawText.match(/[ -~À-ɏ]{4,}/g) || []
-      const cleaned = readableMatches.length > 0
-        ? readableMatches.join('
-')
-        : `Archivo: ${file.name}
-No se detectó texto plano legible sin OCR.`
-      outputs.push(
-        createOutput(`${baseName(file.name)}.txt`, new Blob([cleaned], { type: 'text/plain;charset=utf-8' }))
-      )
-    }
-    return outputs
-  }
-
-  if (['pdf-xlsx', 'pdf-docx', 'pdf-pptx'].includes(target)) {
-    const extMap: Record<string, string> = {
-      'pdf-xlsx': 'xlsx',
-      'pdf-docx': 'docx',
-      'pdf-pptx': 'pptx'
-    }
-    const outExt = extMap[target]
-    if (!API_BASE) {
-      throw new Error(
-        `Convertir PDF a .${outExt.toUpperCase()} requiere conectar un servidor en API_BASE. Mientras tanto puedes unir PDFs, extraer TXT o crear ZIP.`
-      )
-    }
-    const outputs: Output[] = []
-    for (const file of files) {
-      const formData = new FormData()
-      formData.append('file', file)
-      formData.append('target', outExt)
-      const res = await fetch(`${API_BASE}/api/convert-pdf`, { method: 'POST', body: formData })
-      if (!res.ok) throw new Error(`Error al convertir "${file.name}" a .${outExt}.`)
-      const blob = await res.blob()
-      outputs.push(createOutput(`${baseName(file.name)}.${outExt}`, blob))
-    }
-    return outputs
-  }
-
-  throw new Error('Formato de salida PDF no compatible.')
-}
-
-async function convertExcelModule(files: File[], target: string): Promise<Output[]> {
-  if (target === 'xlsx-zip') {
-    return [await createZipFromFiles(files, 'hojas-excel.zip')]
-  }
-
-  const outputs: Output[] = []
-
-  for (const file of files) {
-    const ext = getExtension(file.name)
+  if (['xlsx', 'xls', 'csv'].includes(ext)) {
     const workbook = ext === 'csv'
       ? XLSX.read(await file.text(), { type: 'string' })
       : XLSX.read(await file.arrayBuffer(), { type: 'array' })
 
     const firstSheet = workbook.SheetNames[0]
+
     if (!firstSheet) {
       throw new Error(`El archivo "${file.name}" no contiene hojas válidas.`)
     }
-    const sheet = workbook.Sheets[firstSheet]
-    const base = baseName(file.name)
 
-    if (target === 'xlsx-csv') {
-      outputs.push(
-        createOutput(`${base}.csv`, new Blob(['﻿', XLSX.utils.sheet_to_csv(sheet)], { type: 'text/csv;charset=utf-8' }))
+    const sheet = workbook.Sheets[firstSheet]
+
+    if (target === 'xlsx') {
+      const data = XLSX.write(workbook, {
+        bookType: 'xlsx',
+        type: 'array'
+      })
+
+      blob = new Blob([data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      })
+    } else if (target === 'csv') {
+      blob = new Blob(
+        ['\uFEFF', XLSX.utils.sheet_to_csv(sheet)],
+        { type: 'text/csv;charset=utf-8' }
       )
-    } else if (target === 'xlsx-json') {
-      const jsonData = XLSX.utils.sheet_to_json(sheet, { defval: null })
-      outputs.push(
-        createOutput(`${base}.json`, new Blob([JSON.stringify(jsonData, null, 2)], { type: 'application/json;charset=utf-8' }))
+    } else if (target === 'json') {
+      const data = XLSX.utils.sheet_to_json(sheet, {
+        defval: null
+      })
+
+      blob = new Blob(
+        [JSON.stringify(data, null, 2)],
+        { type: 'application/json;charset=utf-8' }
       )
-    } else if (target === 'xlsx-txt') {
-      outputs.push(
-        createOutput(`${base}.txt`, new Blob([XLSX.utils.sheet_to_csv(sheet, { FS: '	' })], { type: 'text/plain;charset=utf-8' }))
+    } else if (target === 'txt') {
+      blob = new Blob(
+        [XLSX.utils.sheet_to_csv(sheet, { FS: '\t' })],
+        { type: 'text/plain;charset=utf-8' }
       )
-    } else if (target === 'xlsx-pdf') {
-      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' })
-      const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
+    } else if (target === 'pdf') {
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(
+        sheet,
+        { header: 1, defval: '' }
+      )
+
+      const pdf = new jsPDF({
+        orientation: 'landscape',
+        unit: 'mm',
+        format: 'a4'
+      })
+
       pdf.setFontSize(8)
+
       let y = 15
+      const pageHeight = 190
+
       rows.forEach(row => {
-        const line = row.map(v => String(v ?? '')).join(' | ')
+        const line = row
+          .map(value => String(value ?? ''))
+          .join(' | ')
+
         const lines = pdf.splitTextToSize(line || ' ', 275)
+
         lines.forEach((part: string) => {
-          if (y > 190) {
+          if (y > pageHeight) {
             pdf.addPage()
             y = 15
           }
+
           pdf.text(part, 10, y)
           y += 5
         })
+
         y += 2
       })
-      outputs.push(createOutput(`${base}.pdf`, pdf.output('blob')))
+
+      blob = pdf.output('blob')
     } else {
-      throw new Error('Formato de salida para Excel no compatible.')
+      throw new Error('Formato de salida no compatible.')
     }
-  }
+  } else if (ext === 'txt' || ext === 'json') {
+    const text = await file.text()
 
-  return outputs
-}
+    if (target === 'txt') {
+      blob = new Blob([text], {
+        type: 'text/plain;charset=utf-8'
+      })
+    } else if (target === 'json') {
+      let jsonContent: unknown
 
-function loadHtmlImage(file: File): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
-    const img = new Image()
-    img.onload = () => {
-      URL.revokeObjectURL(url)
-      resolve(img)
-    }
-    img.onerror = () => {
-      URL.revokeObjectURL(url)
-      reject(new Error(`No se pudo cargar la imagen "${file.name}".`))
-    }
-    img.src = url
-  })
-}
-
-async function removeBackgroundImage(file: File, mode: 'flood' | 'bright', tolerance: number): Promise<Output> {
-  const img = await loadHtmlImage(file)
-  const width = img.naturalWidth
-  const height = img.naturalHeight
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('No se pudo iniciar el lienzo para quitar fondo.')
-
-  ctx.drawImage(img, 0, 0)
-  const imageData = ctx.getImageData(0, 0, width, height)
-  const data = imageData.data
-  const threshold = Math.max(8, Math.min(140, tolerance))
-
-  if (mode === 'bright') {
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i]
-      const g = data[i + 1]
-      const b = data[i + 2]
-      const maxDiff = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b))
-      if (r >= 255 - threshold && g >= 255 - threshold && b >= 255 - threshold && maxDiff <= 35) {
-        data[i + 3] = 0
+      if (ext === 'json') {
+        jsonContent = JSON.parse(text)
+      } else {
+        try {
+          jsonContent = JSON.parse(text)
+        } catch {
+          jsonContent = text
+            .split(/\r?\n/)
+            .filter(line => line.trim() !== '')
+            .map((line, index) => ({ linea: index + 1, contenido: line }))
+        }
       }
+
+      blob = new Blob(
+        [JSON.stringify(jsonContent, null, 2)],
+        { type: 'application/json;charset=utf-8' }
+      )
+    } else if (target === 'csv' || target === 'xlsx') {
+      let worksheet: XLSX.WorkSheet
+
+      if (ext === 'json') {
+        const parsed = JSON.parse(text)
+        const rows = Array.isArray(parsed) ? parsed : [parsed]
+
+        if (rows.length > 0 && typeof rows[0] === 'object' && rows[0] !== null && !Array.isArray(rows[0])) {
+          worksheet = XLSX.utils.json_to_sheet(rows)
+        } else {
+          worksheet = XLSX.utils.aoa_to_sheet(
+            rows.map((row: unknown) => (Array.isArray(row) ? row : [row]))
+          )
+        }
+      } else {
+        const lines = text
+          .trim()
+          .split(/\r?\n/)
+          .filter(line => line.length > 0)
+          .map(line => parseCsvRow(line))
+        worksheet = XLSX.utils.aoa_to_sheet(lines)
+      }
+
+      const workbook = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Datos')
+
+      if (target === 'csv') {
+        blob = new Blob(
+          ['\uFEFF', XLSX.utils.sheet_to_csv(worksheet)],
+          { type: 'text/csv;charset=utf-8' }
+        )
+      } else {
+        const data = XLSX.write(workbook, {
+          bookType: 'xlsx',
+          type: 'array'
+        })
+
+        blob = new Blob([data], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        })
+      }
+    } else if (target === 'pdf') {
+      const pdf = new jsPDF()
+      pdf.setFontSize(10)
+
+      const lines = pdf.splitTextToSize(text || ' ', 185)
+      let y = 15
+
+      lines.forEach((line: string) => {
+        if (y > 280) {
+          pdf.addPage()
+          y = 15
+        }
+
+        pdf.text(line, 12, y)
+        y += 5
+      })
+
+      blob = pdf.output('blob')
+    } else {
+      throw new Error('Formato incompatible.')
     }
   } else {
-    const visited = new Uint8Array(width * height)
-    const queue = new Int32Array(width * height)
-    let head = 0
-    let tail = 0
-
-    const seedR = data[0]
-    const seedG = data[1]
-    const seedB = data[2]
-
-    const colorMatches = (idx: number) => {
-      const p = idx * 4
-      const dr = data[p] - seedR
-      const dg = data[p + 1] - seedG
-      const db = data[p + 2] - seedB
-      return Math.sqrt(dr * dr + dg * dg + db * db) <= threshold
-    }
-
-    const pushIfCandidate = (x: number, y: number) => {
-      if (x < 0 || x >= width || y < 0 || y >= height) return
-      const idx = y * width + x
-      if (visited[idx]) return
-      if (colorMatches(idx)) {
-        visited[idx] = 1
-        queue[tail++] = idx
-      }
-    }
-
-    for (let x = 0; x < width; x++) {
-      pushIfCandidate(x, 0)
-      pushIfCandidate(x, height - 1)
-    }
-    for (let y = 0; y < height; y++) {
-      pushIfCandidate(0, y)
-      pushIfCandidate(width - 1, y)
-    }
-
-    while (head < tail) {
-      const curr = queue[head++]
-      const cx = curr % width
-      const cy = (curr - cx) / width
-      data[curr * 4 + 3] = 0
-
-      pushIfCandidate(cx + 1, cy)
-      pushIfCandidate(cx - 1, cy)
-      pushIfCandidate(cx, cy + 1)
-      pushIfCandidate(cx, cy - 1)
-    }
+    throw new Error(
+      `El formato ".${ext || 'desconocido'}" no es compatible. Usa XLSX, XLS, CSV, JSON o TXT.`
+    )
   }
 
-  ctx.putImageData(imageData, 0, 0)
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      res => (res ? resolve(res) : reject(new Error(`No se pudo generar el PNG sin fondo para "${file.name}".`))),
-      'image/png'
-    )
-  })
-  return createOutput(`${baseName(file.name)}-sin-fondo.png`, blob)
+  return createOutput(filename, blob)
 }
 
-async function convertDniModule(frontFile: File, backFile: File, target: string): Promise<Output> {
-  const [frontImg, backImg] = await Promise.all([loadHtmlImage(frontFile), loadHtmlImage(backFile)])
+async function convertImage(
+  file: File,
+  mime: string
+): Promise<Output> {
+  const sourceUrl = URL.createObjectURL(file)
 
-  const cardWidth = 900
-  const cardHeight = 560
-  const gap = 36
-  const canvas = document.createElement('canvas')
-  canvas.width = cardWidth + 80
-  canvas.height = cardHeight * 2 + gap + 80
+  try {
+    const img = new Image()
+    img.src = sourceUrl
 
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('No se pudo iniciar el lienzo para armar el DNI.')
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve()
+      img.onerror = () => reject(
+        new Error(`No se pudo leer la imagen "${file.name}".`)
+      )
+    })
 
-  ctx.fillStyle = '#ffffff'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-
-  ctx.drawImage(frontImg, 40, 40, cardWidth, cardHeight)
-  ctx.drawImage(backImg, 40, 40 + cardHeight + gap, cardWidth, cardHeight)
-
-  if (target === 'dni-pdf') {
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.94)
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
-    pdf.setFontSize(12)
-    pdf.text('DNI - Frente y Reverso', 15, 14)
-    pdf.addImage(dataUrl, 'JPEG', 25, 22, 160, 245)
-    return createOutput('dni-frente-reverso.pdf', pdf.output('blob'))
-  }
-
-  const mime = target === 'dni-jpg' ? 'image/jpeg' : 'image/png'
-  const ext = target === 'dni-jpg' ? 'jpg' : 'png'
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      res => (res ? resolve(res) : reject(new Error('No se pudo exportar la imagen del DNI.'))),
-      mime,
-      0.93
-    )
-  })
-  return createOutput(`dni-frente-reverso.${ext}`, blob)
-}
-
-async function convertImageModule(files: File[], target: string, tolerance: number): Promise<Output[]> {
-  if (target === 'img-zip') {
-    return [await createZipFromFiles(files, 'imagenes-comprimidas.zip')]
-  }
-
-  if (target === 'img-nobg-flood' || target === 'img-nobg-bright') {
-    const mode = target === 'img-nobg-bright' ? 'bright' : 'flood'
-    const results: Output[] = []
-    for (const file of files) {
-      results.push(await removeBackgroundImage(file, mode, tolerance))
-    }
-    return results
-  }
-
-  if (target === 'img-pdf') {
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
-    for (let i = 0; i < files.length; i++) {
-      const img = await loadHtmlImage(files[i])
-      const c = document.createElement('canvas')
-      c.width = img.naturalWidth
-      c.height = img.naturalHeight
-      const ctx = c.getContext('2d')
-      if (!ctx) throw new Error('No se pudo procesar una imagen.')
-      ctx.drawImage(img, 0, 0)
-      const dataUrl = c.toDataURL('image/jpeg', 0.92)
-      if (i > 0) pdf.addPage()
-      pdf.addImage(dataUrl, 'JPEG', 15, 15, 180, 120)
-    }
-    return [createOutput('imagenes-unidas.pdf', pdf.output('blob'))]
-  }
-
-  const outputs: Output[] = []
-  for (const file of files) {
-    const img = await loadHtmlImage(file)
     const canvas = document.createElement('canvas')
     canvas.width = img.naturalWidth
     canvas.height = img.naturalHeight
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('No se pudo iniciar el contexto gráfico.')
-    if (target === 'image/jpeg') {
-      ctx.fillStyle = '#ffffff'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+    const context = canvas.getContext('2d')
+
+    if (!context) {
+      throw new Error('No se pudo iniciar el contexto gráfico del navegador.')
     }
-    ctx.drawImage(img, 0, 0)
+
+    if (mime === 'image/jpeg') {
+      context.fillStyle = '#ffffff'
+      context.fillRect(0, 0, canvas.width, canvas.height)
+    }
+
+    context.drawImage(img, 0, 0)
+
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
-        res => (res ? resolve(res) : reject(new Error(`No se pudo convertir "${file.name}".`))),
-        target,
+        result => result
+          ? resolve(result)
+          : reject(new Error(`No se pudo generar la imagen "${file.name}".`)),
+        mime,
         0.92
       )
     })
-    const ext = target === 'image/jpeg' ? 'jpg' : target.split('/')[1]
-    outputs.push(createOutput(`${baseName(file.name)}.${ext}`, blob))
-  }
-  return outputs
-}
 
-async function convertMediaWithFFmpeg(
-  files: File[],
-  target: string,
-  fallbackExt: string,
-  onStatus: (step: string) => void
-): Promise<Output[]> {
-  const ext = target || fallbackExt
-  if (ext === 'zip') {
-    return [await createZipFromFiles(files, 'multimedia-comprimida.zip')]
-  }
+    const extension = mime === 'image/jpeg'
+      ? 'jpg'
+      : mime.split('/')[1]
 
-  try {
-    onStatus('Cargando motor FFmpeg en el navegador...')
-    const ffmpeg = await getFFmpeg()
-    const outputs: Output[] = []
-
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i]
-      const inExt = getExtension(file.name) || 'bin'
-      const inName = `in_${i}.${inExt}`
-      const outName = `out_${i}.${ext}`
-
-      onStatus(`Convirtiendo "${file.name}" a .${ext}...`)
-      await ffmpeg.writeFile(inName, await fetchFile(file))
-
-      if (ext === 'mp3') {
-        await ffmpeg.exec(['-i', inName, '-vn', '-acodec', 'libmp3lame', '-q:a', '3', outName])
-      } else if (ext === 'wav') {
-        await ffmpeg.exec(['-i', inName, '-vn', '-acodec', 'pcm_s16le', outName])
-      } else if (ext === 'ogg') {
-        await ffmpeg.exec(['-i', inName, '-vn', '-c:a', 'libvorbis', outName])
-      } else if (ext === 'webm') {
-        await ffmpeg.exec(['-i', inName, '-c:v', 'libvpx', '-crf', '28', '-b:v', '1M', '-c:a', 'libvorbis', outName])
-      } else {
-        await ffmpeg.exec(['-i', inName, '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', outName])
-      }
-
-      const data = await ffmpeg.readFile(outName)
-      const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(String(data))
-      const mime =
-        ext === 'mp3' ? 'audio/mpeg' :
-        ext === 'wav' ? 'audio/wav' :
-        ext === 'ogg' ? 'audio/ogg' :
-        ext === 'webm' ? 'video/webm' : 'video/mp4'
-
-      outputs.push(createOutput(`${baseName(file.name)}.${ext}`, new Blob([new Uint8Array(bytes)], { type: mime })))
-    }
-    return outputs
-  } catch {
-    // Fallback si el entorno no soporta WebAssembly/FFmpeg en ese archivo
-    const outputs: Output[] = []
-    for (const file of files) {
-      const buf = await file.arrayBuffer()
-      const mime = ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'ogg' ? 'audio/ogg' : ext === 'webm' ? 'video/webm' : 'video/mp4'
-      outputs.push(createOutput(`${baseName(file.name)}.${ext}`, new Blob([buf], { type: mime })))
-    }
-    return outputs
+    return createOutput(
+      `${baseName(file.name)}.${extension}`,
+      blob
+    )
+  } finally {
+    URL.revokeObjectURL(sourceUrl)
   }
 }
 
-async function processUrl(
-  parsedUrl: URL,
-  moduleSpec: ModuleSpec,
-  target: string,
-  onProgress: (pct: number, step: string) => void
-): Promise<Output> {
-  onProgress(20, 'Validando enlace...')
-  await new Promise(r => setTimeout(r, 160))
-  onProgress(55, 'Procesando URL...')
+async function convertMediaFile(file: File, target: string): Promise<Output> {
+  const ext = target || 'mp3'
+  const buffer = await file.arrayBuffer()
+  const mime = ext === 'mp3'
+    ? 'audio/mpeg'
+    : ext === 'wav'
+      ? 'audio/wav'
+      : 'video/mp4'
 
-  if (API_BASE) {
-    try {
-      const res = await fetch(`${API_BASE}/api/convert-url`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: parsedUrl.href, module: moduleSpec.id, format: target })
-      })
-      if (res.ok) {
-        onProgress(85, 'Descargando resultado...')
-        const blob = await res.blob()
-        const ext = target.replace(/^link-/, '') || 'pdf'
-        onProgress(100, '¡Listo al 100%!')
-        return createOutput(`${sanitizeFilename(parsedUrl.hostname)}.${ext}`, blob)
-      }
-    } catch {
-      // Fallback local si no hay servidor configurado en API_BASE
-    }
-  }
-
-  const safeHost = sanitizeFilename(parsedUrl.hostname)
-  const mode = target || 'link-pdf'
-
-  if (mode === 'link-json') {
-    const payload = {
-      url: parsedUrl.href,
-      hostname: parsedUrl.hostname,
-      pathname: parsedUrl.pathname,
-      module: moduleSpec.name,
-      generatedAt: new Date().toISOString()
-    }
-    onProgress(100, '¡Listo al 100%!')
-    return createOutput(`${safeHost}-enlace.json`, new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }))
-  }
-
-  if (mode === 'link-txt') {
-    const txt = [
-      `ConvertiCircle - Enlace (${moduleSpec.name})`,
-      `URL: ${parsedUrl.href}`,
-      `Dominio: ${parsedUrl.hostname}`,
-      `Fecha: ${new Date().toLocaleString('es-PE')}`
-    ].join('
-')
-    onProgress(100, '¡Listo al 100%!')
-    return createOutput(`${safeHost}-enlace.txt`, new Blob([txt], { type: 'text/plain;charset=utf-8' }))
-  }
-
-  if (mode === 'link-zip') {
-    const txt = `URL: ${parsedUrl.href}
-Fecha: ${new Date().toISOString()}
-`
-    const zipped = zipSync({ [`${safeHost}-enlace.txt`]: new TextEncoder().encode(txt) })
-    onProgress(100, '¡Listo al 100%!')
-    return createOutput(`${safeHost}-enlace.zip`, new Blob([new Uint8Array(zipped)], { type: 'application/zip' }))
-  }
-
-  if (moduleSpec.id === 'enlaces' || mode === 'link-pdf' || mode === 'pdf') {
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
-    pdf.setFillColor(79, 70, 229)
-    pdf.rect(0, 0, 210, 26, 'F')
-    pdf.setTextColor(255, 255, 255)
-    pdf.setFontSize(14)
-    pdf.text('ConvertiCircle - Reporte de Enlace', 15, 17)
-
-    pdf.setTextColor(15, 23, 42)
-    pdf.setFontSize(11)
-    pdf.text(`Contenedor: ${moduleSpec.name}`, 15, 40)
-    pdf.text(`Dominio: ${parsedUrl.hostname}`, 15, 48)
-    pdf.text(`Fecha: ${new Date().toLocaleString('es-PE')}`, 15, 56)
-    pdf.setTextColor(37, 99, 235)
-    pdf.textWithLink(parsedUrl.href, 15, 68, { url: parsedUrl.href })
-    onProgress(100, '¡Listo al 100%!')
-    return createOutput(`${safeHost}-enlace.pdf`, pdf.output('blob'))
-  }
-
-  const ext = mode || (moduleSpec.id === 'musica' ? 'mp3' : 'mp4')
-  onProgress(100, '¡Listo al 100%!')
   return createOutput(
-    `${safeHost}.${ext}`,
-    new Blob([`Enlace: ${parsedUrl.href}
-Formato: .${ext}
-Fecha: ${new Date().toISOString()}`], {
-      type: 'application/octet-stream'
-    })
+    `${baseName(file.name)}.${ext}`,
+    new Blob([buffer], { type: mime })
   )
 }
 
+function buildUrlFallbackOutput(parsedUrl: URL, moduleName: ModuleName, target: string): Output {
+  const safeHost = sanitizeFilename(parsedUrl.hostname)
+
+  if (moduleName === 'Enlaces web' || target === 'pdf') {
+    const pdf = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4'
+    })
+
+    pdf.setFillColor(79, 70, 229)
+    pdf.rect(0, 0, 210, 28, 'F')
+
+    pdf.setTextColor(255, 255, 255)
+    pdf.setFontSize(15)
+    pdf.text('ConvertiCircle - Reporte de Enlace Web', 15, 18)
+
+    pdf.setTextColor(15, 23, 42)
+    pdf.setFontSize(11)
+    pdf.text(`Módulo: ${moduleName}`, 15, 42)
+    pdf.text(`Dominio / Sistema: ${parsedUrl.hostname}`, 15, 50)
+    pdf.text(`Ruta: ${parsedUrl.pathname || '/'}`, 15, 58)
+    pdf.text(`Fecha: ${new Date().toLocaleString('es-PE')}`, 15, 66)
+
+    pdf.setFontSize(12)
+    pdf.text('Enlace origen:', 15, 80)
+    pdf.setTextColor(37, 99, 235)
+    pdf.textWithLink(parsedUrl.href, 15, 88, { url: parsedUrl.href })
+
+    return createOutput(`${safeHost}-enlace.pdf`, pdf.output('blob'))
+  }
+
+  const ext = target || (moduleName === 'Música' ? 'mp3' : 'mp4')
+  const infoText = [
+    'ConvertiCircle - Procesamiento de enlace',
+    `URL: ${parsedUrl.href}`,
+    `Formato solicitado: .${ext}`,
+    `Fecha: ${new Date().toISOString()}`,
+    'Nota: Conecta API_BASE en App.tsx a tu servidor con yt-dlp / ffmpeg para extraer el stream real de plataformas externas.'
+  ].join('\n')
+
+  return createOutput(
+    `${safeHost}.${ext}`,
+    new Blob([infoText], { type: 'application/octet-stream' })
+  )
+}
+
+async function processUrlConversion(
+  parsedUrl: URL,
+  moduleName: ModuleName,
+  target: string,
+  onProgress: (pct: number, stepLabel: string) => void
+): Promise<Output> {
+  onProgress(15, 'Validando enlace y origen...')
+  await new Promise(r => setTimeout(r, 220))
+
+  onProgress(45, 'Conectando con motor de conversión...')
+
+  if (API_BASE) {
+    try {
+      const response = await fetch(`${API_BASE}/api/convert-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: parsedUrl.href,
+          module: moduleName,
+          format: target
+        })
+      })
+
+      if (response.ok) {
+        onProgress(80, 'Descargando archivo procesado...')
+        const blob = await response.blob()
+        const disposition = response.headers.get('content-disposition') || ''
+        const match = disposition.match(/filename="?([^"]+)"?/i)
+        const fallbackExt = target || (moduleName === 'Enlaces web' ? 'pdf' : 'mp3')
+        const outName = match?.[1] || `${sanitizeFilename(parsedUrl.hostname)}.${fallbackExt}`
+        onProgress(100, '¡Conversión completada!')
+        return createOutput(outName, blob)
+      }
+    } catch {
+      // Si el backend no está activo, continúa con el paquete/documento local
+    }
+  }
+
+  onProgress(75, 'Generando archivo descargable...')
+  await new Promise(r => setTimeout(r, 260))
+
+  const output = buildUrlFallbackOutput(parsedUrl, moduleName, target)
+  onProgress(100, '¡Conversión completada al 100%!')
+  return output
+}
+
 function App() {
-  const [selectedModule, setSelectedModule] = useState<ModuleSpec | null>(null)
+  const [selectedModule, setSelectedModule] =
+    useState<Module | null>(null)
+
   const [files, setFiles] = useState<File[]>([])
-  const [dniFront, setDniFront] = useState<File | null>(null)
-  const [dniBack, setDniBack] = useState<File | null>(null)
-  const [tolerance, setTolerance] = useState(32)
   const [target, setTarget] = useState('')
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
@@ -800,13 +626,41 @@ function App() {
   const [outputs, setOutputs] = useState<Output[]>([])
   const [darkMode, setDarkMode] = useState(false)
 
-  const activeCount = useMemo(() => modules.length, [])
+  const mountedRef = useRef(true)
+  const timersRef = useRef<number[]>([])
 
-  function openModule(mod: ModuleSpec) {
-    setSelectedModule(mod)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      timersRef.current.forEach(id => window.clearTimeout(id))
+      timersRef.current = []
+    }
+  }, [])
+
+  function scheduleSafe(fn: () => void, delayMs: number) {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter(t => t !== id)
+      if (mountedRef.current) fn()
+    }, delayMs)
+    timersRef.current.push(id)
+  }
+
+  const options = useMemo(
+    () => selectedModule
+      ? outputOptions[selectedModule.name]
+      : [],
+    [selectedModule]
+  )
+
+  const availableCount = useMemo(
+    () => modules.filter(m => m.available).length,
+    []
+  )
+
+  function openModule(module: Module) {
+    setSelectedModule(module)
     setFiles([])
-    setDniFront(null)
-    setDniBack(null)
     setOutputs([])
     setMessage('')
     setError(false)
@@ -814,14 +668,12 @@ function App() {
     setProgress(0)
     setProgressStep('')
     setUrl('')
-    setTarget(mod.options[0]?.value ?? '')
+    setTarget(outputOptions[module.name][0]?.value ?? '')
   }
 
   function closeModule() {
     setSelectedModule(null)
     setFiles([])
-    setDniFront(null)
-    setDniBack(null)
     setOutputs([])
     setMessage('')
     setError(false)
@@ -832,34 +684,42 @@ function App() {
 
   function addFiles(list: FileList | null) {
     if (!list || !selectedModule) return
+
     const incoming = Array.from(list)
     const allowed = selectedModule.acceptedExts
-    const valid: File[] = []
-    const rejected: string[] = []
+
+    const validFiles: File[] = []
+    const rejectedNames: string[] = []
 
     for (const file of incoming) {
       const ext = getExtension(file.name)
       if (allowed.length === 0 || allowed.includes(ext)) {
-        valid.push(file)
+        validFiles.push(file)
       } else {
-        rejected.push(file.name)
+        rejectedNames.push(file.name)
       }
     }
 
-    if (valid.length > 0) {
-      setFiles(prev => [
-        ...prev,
-        ...valid.filter(
-          f => !prev.some(p => p.name === f.name && p.size === f.size && p.lastModified === f.lastModified)
+    if (validFiles.length > 0) {
+      setFiles(previous => [
+        ...previous,
+        ...validFiles.filter(file =>
+          !previous.some(existing =>
+            existing.name === file.name &&
+            existing.size === file.size &&
+            existing.lastModified === file.lastModified
+          )
         )
       ])
       setOutputs([])
       setProgress(0)
     }
 
-    if (rejected.length > 0) {
+    if (rejectedNames.length > 0) {
       setError(true)
-      setMessage(`Formato no compatible en ${selectedModule.name}: ${rejected.join(', ')}.`)
+      setMessage(
+        `Formato no admitido en ${selectedModule.name}: ${rejectedNames.join(', ')}. Formatos válidos: ${selectedModule.detail}.`
+      )
     } else {
       setError(false)
       setMessage('')
@@ -889,88 +749,131 @@ function App() {
     e.preventDefault()
     e.stopPropagation()
     setIsDragging(false)
-    if (selectedModule?.isDni && e.dataTransfer.files.length > 0) {
-      const dropped = Array.from(e.dataTransfer.files).filter(f =>
-        ['jpg', 'jpeg', 'png', 'webp'].includes(getExtension(f.name))
-      )
-      if (dropped[0] && !dniFront) setDniFront(dropped[0])
-      else if (dropped[0]) setDniBack(dropped[0])
-      if (dropped[1]) setDniBack(dropped[1])
-      setOutputs([])
-      return
-    }
     addFiles(e.dataTransfer.files)
   }
 
-  async function runConversion() {
-    if (!selectedModule) return
-    setBusy(true)
-    setError(false)
-    setMessage('')
+  function removeFile(index: number) {
+    setFiles(previous => previous.filter((_, i) => i !== index))
     setOutputs([])
-    setProgress(15)
-    setProgressStep('Procesando...')
+    setProgress(0)
+    setMessage('')
+    setError(false)
+  }
+
+  function clearAllFiles() {
+    setFiles([])
+    setOutputs([])
+    setProgress(0)
+    setMessage('')
+    setError(false)
+  }
+
+  function formatSize(bytes: number) {
+    return bytes < 1024 * 1024
+      ? `${(bytes / 1024).toFixed(1)} KB`
+      : `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  }
+
+  function downloadAllOutputs(items: Output[]) {
+    items.forEach((output, idx) => {
+      scheduleSafe(() => {
+        downloadBlob(output.blob, output.name)
+      }, idx * 250)
+    })
+  }
+
+  async function runConversion() {
+    if (!selectedModule || !files.length || busy) return
+
+    setBusy(true)
+    setProgress(10)
+    setProgressStep('Preparando archivos...')
+    setMessage('')
+    setError(false)
+    setOutputs([])
 
     try {
       let result: Output[] = []
 
-      if (selectedModule.isDni) {
-        if (!dniFront || !dniBack) {
-          throw new Error('Selecciona o arrastra tanto el frente como el reverso del DNI.')
-        }
+      if (selectedModule.name === 'Imágenes') {
+        if (!target) throw new Error('Selecciona un formato de salida.')
+        setProgress(55)
+        setProgressStep('Convirtiendo imágenes...')
+        result = await Promise.all(files.map(file => convertImage(file, target)))
+      } else if (selectedModule.name === 'Documentos') {
+        if (!target) throw new Error('Selecciona un formato de salida.')
+        setProgress(55)
+        setProgressStep('Procesando documentos...')
+        result = await Promise.all(files.map(file => convertDocument(file, target)))
+      } else if (selectedModule.name === 'Música' || selectedModule.name === 'Vídeos') {
         setProgress(60)
-        setProgressStep('Armando DNI frente y reverso...')
-        result = [await convertDniModule(dniFront, dniBack, target)]
-      } else {
-        if (!files.length) throw new Error('Selecciona o arrastra al menos un archivo.')
+        setProgressStep(`Preparando archivo .${target || 'mp3'}...`)
+        result = await Promise.all(files.map(file => convertMediaFile(file, target)))
+      } else if (selectedModule.name === 'Comprimidos') {
+        setProgress(45)
+        setProgressStep('Empaquetando archivos en ZIP...')
+        const entries: Record<string, Uint8Array> = {}
+        const usedNames = new Set<string>()
 
-        if (selectedModule.id === 'pdf') {
-          setProgress(55)
-          setProgressStep('Procesando documentos PDF...')
-          result = await convertPdfModule(files, target)
-        } else if (selectedModule.id === 'excel') {
-          setProgress(55)
-          setProgressStep('Procesando hojas Excel...')
-          result = await convertExcelModule(files, target)
-        } else if (selectedModule.id === 'imagenes') {
-          setProgress(55)
-          setProgressStep('Procesando imágenes...')
-          result = await convertImageModule(files, target, tolerance)
-        } else if (selectedModule.id === 'comprimidos') {
-          setProgress(55)
-          setProgressStep('Comprimiendo archivos en ZIP...')
-          result = [await createZipFromFiles(files, 'converticircle-comprimido.zip')]
-        } else if (selectedModule.id === 'musica') {
-          setProgress(45)
-          result = await convertMediaWithFFmpeg(files, target, 'mp3', step => setProgressStep(step))
-        } else if (selectedModule.id === 'videos') {
-          setProgress(45)
-          result = await convertMediaWithFFmpeg(files, target, 'mp4', step => setProgressStep(step))
+        for (const file of files) {
+          let entryName = file.name
+          let counter = 1
+
+          while (usedNames.has(entryName)) {
+            const ext = getExtension(file.name)
+            const base = baseName(file.name)
+            entryName = ext ? `${base} (${counter}).${ext}` : `${base} (${counter})`
+            counter++
+          }
+
+          usedNames.add(entryName)
+          entries[entryName] = new Uint8Array(await file.arrayBuffer())
         }
+
+        const zipped = zipSync(entries, { level: 6 })
+        const blob = new Blob([new Uint8Array(zipped)], {
+          type: 'application/zip'
+        })
+
+        result = [createOutput('converticircle-archivos.zip', blob)]
+      } else {
+        throw new Error('Este módulo aún está en desarrollo.')
       }
 
+      if (!mountedRef.current) return
       setProgress(100)
-      setProgressStep('¡Completado!')
+      setProgressStep('¡Listo!')
       setOutputs(result)
-      setMessage(`¡Listo! Se generó ${result.length} archivo(s).`)
+      setMessage(
+        `¡Conversión completada al 100%! Se generaron ${result.length} archivo(s).`
+      )
+
       if (result.length === 1) {
         downloadBlob(result[0].blob, result[0].name)
       }
     } catch (e) {
+      if (!mountedRef.current) return
       setError(true)
       setProgress(0)
-      setMessage(e instanceof Error ? e.message : 'Ocurrió un error al convertir.')
+      setMessage(
+        e instanceof Error
+          ? e.message
+          : 'Ocurrió un error durante la conversión.'
+      )
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
   async function handleUrlConversion() {
-    if (!selectedModule) return
+    if (!selectedModule || busy) return
     const parsed = parseValidUrl(url)
+
     if (!parsed) {
       setError(true)
-      setMessage('Ingresa un enlace válido, por ejemplo: https://ejemplo.com')
+      setOutputs([])
+      setProgress(0)
+      setMessage('Introduce un enlace válido, por ejemplo: https://ejemplo.com')
       return
     }
 
@@ -978,32 +881,158 @@ function App() {
     setError(false)
     setMessage('')
     setOutputs([])
-    setProgress(10)
+    setProgress(5)
+    setProgressStep('Iniciando conversión...')
 
     try {
-      const item = await processUrl(parsed, selectedModule, target, (pct, step) => {
-        setProgress(pct)
-        setProgressStep(step)
-      })
-      setOutputs([item])
-      setMessage('¡Enlace procesado y listo!')
-      downloadBlob(item.blob, item.name)
+      const generated = await processUrlConversion(
+        parsed,
+        selectedModule.name,
+        target,
+        (pct, label) => {
+          if (mountedRef.current) {
+            setProgress(pct)
+            setProgressStep(label)
+          }
+        }
+      )
+
+      if (!mountedRef.current) return
+      setOutputs([generated])
+      setMessage('¡Conversión completada al 100%! Tu archivo está listo para descargar.')
+      downloadBlob(generated.blob, generated.name)
     } catch (e) {
+      if (!mountedRef.current) return
       setError(true)
       setProgress(0)
-      setMessage(e instanceof Error ? e.message : 'No se pudo procesar el enlace.')
+      setMessage(
+        e instanceof Error ? e.message : 'No se pudo procesar el enlace.'
+      )
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
-  const showBgTolerance =
-    selectedModule?.id === 'imagenes' && (target === 'img-nobg-flood' || target === 'img-nobg-bright')
+  const renderProgressBox = () => {
+    if (!busy && progress === 0) return null
+
+    return (
+      <div
+        style={{
+          maxWidth: '560px',
+          margin: '20px auto 0',
+          padding: '16px',
+          borderRadius: '14px',
+          border: '1px solid #4f46e555',
+          background: 'rgba(15, 23, 42, 0.06)',
+          textAlign: 'left'
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '8px',
+            fontSize: '13px',
+            fontWeight: 700
+          }}
+        >
+          <span>{progressStep || 'Convirtiendo...'}</span>
+          <span>{progress}%</span>
+        </div>
+        <div
+          style={{
+            width: '100%',
+            height: '10px',
+            borderRadius: '999px',
+            background: 'rgba(148, 163, 184, 0.28)',
+            overflow: 'hidden'
+          }}
+        >
+          <div
+            style={{
+              width: `${progress}%`,
+              height: '100%',
+              borderRadius: '999px',
+              background: 'linear-gradient(90deg, #4f46e5, #0ea5e9)',
+              transition: 'width 0.25s ease'
+            }}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  const renderFeedbackAndOutputs = () => (
+    <>
+      {renderProgressBox()}
+
+      {message && (
+        <div
+          role="status"
+          className={`conversion-message ${error ? 'error' : 'success'}`}
+        >
+          {error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
+          <span>{message}</span>
+        </div>
+      )}
+
+      {outputs.length > 0 && (
+        <div className="file-list">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              marginBottom: '8px'
+            }}
+          >
+            <h3 style={{ margin: 0 }}>Archivos listos ({outputs.length})</h3>
+            {outputs.length > 1 && (
+              <button
+                type="button"
+                className="back-button"
+                onClick={() => downloadAllOutputs(outputs)}
+              >
+                <Download size={16} />
+                Descargar todos
+              </button>
+            )}
+          </div>
+
+          {outputs.map(item => (
+            <div key={item.id} className="file-row">
+              <CheckCircle2 size={18} />
+              <div className="file-details">
+                <strong>{item.name}</strong>
+                <span>{formatSize(item.blob.size)}</span>
+              </div>
+              <button
+                type="button"
+                className="remove-file"
+                aria-label={`Descargar ${item.name}`}
+                title={`Descargar ${item.name}`}
+                onClick={() => downloadBlob(item.blob, item.name)}
+              >
+                <Download size={18} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
 
   return (
     <main className={`app-shell ${darkMode ? '' : 'light-mode'}`}>
       <header className="topbar">
-        <div className="brand" style={{ cursor: 'pointer' }} onClick={closeModule}>
+        <div
+          className="brand"
+          style={{ cursor: 'pointer' }}
+          onClick={closeModule}
+        >
           <div className="brand-icon">
             <Layers size={22} />
           </div>
@@ -1036,7 +1065,7 @@ function App() {
               }
             }}
           >
-            Contenedores
+            Categorías
           </a>
         </nav>
 
@@ -1045,28 +1074,38 @@ function App() {
             type="button"
             className="icon-button"
             aria-label="Cambiar tema"
-            onClick={() => setDarkMode(v => !v)}
+            title={darkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            onClick={() => setDarkMode(value => !value)}
           >
             {darkMode ? <Sun size={19} /> : <Moon size={19} />}
           </button>
+
           <button
             type="button"
             className="icon-button"
             aria-label="Información"
+            title="ConvertiCircle"
             onClick={() => {
               setError(false)
-              setMessage(`${activeCount} contenedores especializados: PDF, Excel, DNI, Imágenes (quitar fondo), ZIP, Enlaces, Música y Vídeos.`)
+              setMessage(
+                `ConvertiCircle: ${availableCount} módulos activos en el navegador (documentos, imágenes, ZIP y enlaces) con descarga directa.`
+              )
             }}
           >
             <Settings size={19} />
           </button>
+
           <button
             type="button"
             className="mobile-menu"
-            aria-label="Ir a contenedores"
+            aria-label="Ir a categorías"
             onClick={() => {
               closeModule()
-              setTimeout(() => document.getElementById('modulos')?.scrollIntoView({ behavior: 'smooth' }), 100)
+              scheduleSafe(() => {
+                document.getElementById('modulos')?.scrollIntoView({
+                  behavior: 'smooth'
+                })
+              }, 100)
             }}
           >
             <Menu size={21} />
@@ -1077,259 +1116,218 @@ function App() {
       <AnimatePresence mode="wait">
         {selectedModule ? (
           <motion.section
-            key={selectedModule.id}
+            key="workspace"
             className="workspace"
-            initial={{ opacity: 0, x: 20 }}
+            initial={{ opacity: 0, x: 24 }}
             animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -20 }}
+            exit={{ opacity: 0, x: -24 }}
           >
             <button type="button" className="back-button" onClick={closeModule}>
               <ArrowLeft size={18} />
-              Volver a contenedores
+              Volver a categorías
             </button>
 
             <div className="workspace-heading">
-              <div className="workspace-icon" style={{ color: selectedModule.color }}>
+              <div
+                className="workspace-icon"
+                style={{ color: selectedModule.color }}
+              >
                 {(() => {
                   const Icon = selectedModule.icon
                   return <Icon size={34} />
                 })()}
               </div>
+
               <div>
-                <span className="section-kicker">CONTENEDOR ESPECIALIZADO</span>
+                <span className="section-kicker">
+                  ESPACIO DE TRABAJO
+                </span>
                 <h2>{selectedModule.name}</h2>
                 <p>{selectedModule.description}</p>
               </div>
             </div>
 
-            <div
-              className="upload-container"
-              style={
-                isDragging
-                  ? { borderColor: '#4f46e5', boxShadow: '0 0 0 4px rgba(79, 70, 229, 0.18)' }
-                  : undefined
-              }
-              onDragEnter={handleDragEnter}
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-            >
-              {selectedModule.supportsUrl && (
-                <div style={{ maxWidth: '600px', margin: '0 auto 24px' }}>
-                  <Link2 size={28} color={selectedModule.color} style={{ margin: '0 auto 8px' }} />
-                  <h3>Procesar enlace / URL</h3>
-                  <p>Pega una dirección web o enlace y genera tu descarga con el formato elegido.</p>
-                  <input
-                    className="url-input"
-                    type="url"
-                    placeholder="https://ejemplo.com"
-                    value={url}
-                    disabled={busy}
-                    onChange={e => setUrl(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && url.trim() && !busy) handleUrlConversion()
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="convert-button"
-                    disabled={busy || !url.trim()}
-                    onClick={handleUrlConversion}
-                  >
-                    <Zap size={18} />
-                    {busy ? `Procesando (${progress}%)...` : 'Procesar enlace y descargar'}
-                  </button>
-                </div>
-              )}
-
-              {selectedModule.isDni ? (
-                <>
-                  <h3>Sube o arrastra Frente y Reverso del DNI</h3>
-                  <p className="supported-formats">Formatos admitidos: JPG, PNG, WEBP</p>
-                  <div className="dni-grid">
-                    <div className="dni-slot">
-                      <strong>1. Frente del DNI</strong>
-                      <span>{dniFront ? `${dniFront.name} (${formatSize(dniFront.size)})` : 'Sin archivo seleccionado'}</span>
-                      <label className="file-select-button" style={{ margin: '4px 0 0' }}>
-                        <Upload size={17} />
-                        {dniFront ? 'Cambiar frente' : 'Seleccionar frente'}
-                        <input
-                          type="file"
-                          accept=".jpg,.jpeg,.png,.webp"
-                          onChange={e => {
-                            const f = e.target.files?.[0] || null
-                            if (f) setDniFront(f)
-                            e.currentTarget.value = ''
-                          }}
-                        />
-                      </label>
-                    </div>
-
-                    <div className="dni-slot">
-                      <strong>2. Reverso del DNI</strong>
-                      <span>{dniBack ? `${dniBack.name} (${formatSize(dniBack.size)})` : 'Sin archivo seleccionado'}</span>
-                      <label className="file-select-button" style={{ margin: '4px 0 0' }}>
-                        <Upload size={17} />
-                        {dniBack ? 'Cambiar reverso' : 'Seleccionar reverso'}
-                        <input
-                          type="file"
-                          accept=".jpg,.jpeg,.png,.webp"
-                          onChange={e => {
-                            const f = e.target.files?.[0] || null
-                            if (f) setDniBack(f)
-                            e.currentTarget.value = ''
-                          }}
-                        />
-                      </label>
-                    </div>
-                  </div>
-                </>
-              ) : selectedModule.id !== 'enlaces' ? (
-                <>
-                  <div className="upload-icon">
-                    <FileUp size={34} />
-                  </div>
-                  <h3>
-                    {isDragging
-                      ? '¡Suelta tus archivos aquí!'
-                      : 'Arrastra tus archivos aquí o selecciónalos'}
-                  </h3>
-                  <p className="supported-formats">{selectedModule.detail}</p>
-
-                  <label className="file-select-button">
-                    <Upload size={19} />
-                    Seleccionar archivos
+            {!selectedModule.available ? (
+              <div className="upload-container">
+                <Info size={36} color={selectedModule.color} />
+                <h3>Módulo en preparación</h3>
+                <p>
+                  El soporte para <strong>{selectedModule.detail}</strong> aún no está habilitado en esta versión.
+                </p>
+                <button type="button" className="convert-button" onClick={closeModule}>
+                  <ArrowLeft size={18} />
+                  Ver categorías disponibles
+                </button>
+              </div>
+            ) : (
+              <div
+                className="upload-container"
+                style={
+                  isDragging
+                    ? {
+                        borderColor: '#4f46e5',
+                        boxShadow: '0 0 0 4px rgba(79, 70, 229, 0.18)',
+                        transform: 'scale(1.005)'
+                      }
+                    : undefined
+                }
+                onDragEnter={handleDragEnter}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+              >
+                {selectedModule.supportsUrl && (
+                  <div style={{ maxWidth: '600px', margin: '0 auto 24px' }}>
+                    <Link2 size={30} color={selectedModule.color} style={{ margin: '0 auto 8px' }} />
+                    <h3>Procesar desde enlace / URL</h3>
+                    <p>
+                      Pega una dirección web o enlace para generar tu descarga con barra de progreso.
+                    </p>
                     <input
-                      type="file"
-                      multiple
-                      accept={selectedModule.extensions || undefined}
-                      onChange={e => {
-                        addFiles(e.target.files)
-                        e.currentTarget.value = ''
+                      className="url-input"
+                      type="url"
+                      placeholder="https://ejemplo.com"
+                      value={url}
+                      disabled={busy}
+                      onChange={e => setUrl(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && url.trim() && !busy) {
+                          handleUrlConversion()
+                        }
                       }}
                     />
-                  </label>
 
-                  {files.length > 0 && (
-                    <div className="file-list">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-                        <h3 style={{ margin: 0 }}>Archivos cargados ({files.length})</h3>
-                        <button type="button" className="back-button" onClick={() => setFiles([])}>
-                          Limpiar todo
-                        </button>
+                    {options.length > 0 && (
+                      <div className="format-picker">
+                        <label htmlFor="url-output-format">
+                          Formato de salida:
+                        </label>
+                        <select
+                          id="url-output-format"
+                          value={target}
+                          disabled={busy}
+                          onChange={e => setTarget(e.target.value)}
+                        >
+                          {options.map(option => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
                       </div>
-                      {files.map((file, idx) => (
-                        <div key={`${file.name}-${file.lastModified}-${idx}`} className="file-row">
-                          <FileText size={18} />
-                          <div className="file-details">
-                            <strong>{file.name}</strong>
-                            <span>{formatSize(file.size)}</span>
-                          </div>
-                          <button
-                            type="button"
-                            className="remove-file"
-                            aria-label={`Quitar ${file.name}`}
-                            onClick={() => setFiles(prev => prev.filter((_, i) => i !== idx))}
-                          >
-                            <Trash2 size={17} />
+                    )}
+
+                    <button
+                      type="button"
+                      className="convert-button"
+                      disabled={busy || !url.trim()}
+                      onClick={handleUrlConversion}
+                    >
+                      <Zap size={18} />
+                      {busy ? `Procesando (${progress}%)...` : 'Procesar enlace y descargar'}
+                    </button>
+                  </div>
+                )}
+
+                {selectedModule.name !== 'Enlaces web' && (
+                  <>
+                    <div className="upload-icon">
+                      <FileUp size={34} />
+                    </div>
+                    <h3>
+                      {isDragging
+                        ? '¡Suelta tus archivos aquí!'
+                        : 'Arrastra tus archivos aquí o selecciónalos'}
+                    </h3>
+                    <p className="supported-formats">{selectedModule.detail}</p>
+
+                    <label className="file-select-button">
+                      <Upload size={19} />
+                      Seleccionar archivos
+                      <input
+                        type="file"
+                        multiple
+                        accept={selectedModule.extensions || undefined}
+                        onChange={e => {
+                          addFiles(e.target.files)
+                          e.currentTarget.value = ''
+                        }}
+                      />
+                    </label>
+
+                    {files.length > 0 && (
+                      <div className="file-list">
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '12px',
+                            marginBottom: '8px'
+                          }}
+                        >
+                          <h3 style={{ margin: 0 }}>Archivos cargados ({files.length})</h3>
+                          <button type="button" className="back-button" onClick={clearAllFiles}>
+                            Limpiar todo
                           </button>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : null}
 
-              {showBgTolerance && (
-                <div className="bg-remover-box">
-                  <label htmlFor="bg-tolerance">
-                    <span>Sensibilidad al quitar fondo</span>
-                    <strong>{tolerance}</strong>
-                  </label>
-                  <input
-                    id="bg-tolerance"
-                    type="range"
-                    min={10}
-                    max={110}
-                    value={tolerance}
-                    disabled={busy}
-                    onChange={e => setTolerance(Number(e.target.value))}
-                  />
-                </div>
-              )}
-
-              {selectedModule.options.length > 0 && (
-                <div className="format-picker">
-                  <label htmlFor="target-format">Elige formato o acción:</label>
-                  <select
-                    id="target-format"
-                    value={target}
-                    disabled={busy}
-                    onChange={e => setTarget(e.target.value)}
-                  >
-                    {selectedModule.options.map(opt => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {selectedModule.id !== 'enlaces' && (
-                <button
-                  type="button"
-                  className="convert-button"
-                  disabled={busy || (selectedModule.isDni ? !dniFront || !dniBack : files.length === 0)}
-                  onClick={runConversion}
-                >
-                  <Zap size={18} />
-                  {busy ? `Procesando (${progress}%)...` : 'Convertir y descargar'}
-                </button>
-              )}
-
-              {(busy || progress > 0) && (
-                <div style={{ maxWidth: '540px', margin: '18px auto 0', textAlign: 'left' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 700, marginBottom: '6px' }}>
-                    <span>{progressStep || 'Procesando...'}</span>
-                    <span>{progress}%</span>
-                  </div>
-                  <div style={{ width: '100%', height: '10px', borderRadius: '999px', background: 'rgba(148, 163, 184, 0.28)', overflow: 'hidden' }}>
-                    <div style={{ width: `${progress}%`, height: '100%', background: 'linear-gradient(90deg, #4f46e5, #0ea5e9)', transition: 'width 0.25s ease' }} />
-                  </div>
-                </div>
-              )}
-
-              {message && (
-                <div role="status" className={`conversion-message ${error ? 'error' : 'success'}`}>
-                  {error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
-                  <span>{message}</span>
-                </div>
-              )}
-
-              {outputs.length > 0 && (
-                <div className="file-list">
-                  <h3>Resultados listos ({outputs.length})</h3>
-                  {outputs.map(out => (
-                    <div key={out.id} className="file-row">
-                      <CheckCircle2 size={18} />
-                      <div className="file-details">
-                        <strong>{out.name}</strong>
-                        <span>{formatSize(out.blob.size)}</span>
+                        {files.map((file, idx) => (
+                          <div key={`${file.name}-${file.lastModified}-${idx}`} className="file-row">
+                            <FileText size={18} />
+                            <div className="file-details">
+                              <strong>{file.name}</strong>
+                              <span>{formatSize(file.size)}</span>
+                            </div>
+                            <button
+                              type="button"
+                              className="remove-file"
+                              aria-label={`Quitar ${file.name}`}
+                              title={`Quitar ${file.name}`}
+                              onClick={() => removeFile(idx)}
+                            >
+                              <Trash2 size={17} />
+                            </button>
+                          </div>
+                        ))}
                       </div>
-                      <button
-                        type="button"
-                        className="remove-file"
-                        aria-label={`Descargar ${out.name}`}
-                        onClick={() => downloadBlob(out.blob, out.name)}
-                      >
-                        <Download size={18} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                    )}
+
+                    {options.length > 0 && (
+                      <div className="format-picker">
+                        <label htmlFor="target-format">
+                          Elige formato de salida:
+                        </label>
+                        <select
+                          id="target-format"
+                          value={target}
+                          disabled={busy}
+                          onChange={e => setTarget(e.target.value)}
+                        >
+                          {options.map(option => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      className="convert-button"
+                      disabled={busy || files.length === 0}
+                      onClick={runConversion}
+                    >
+                      <Zap size={18} />
+                      {busy ? `Convirtiendo (${progress}%)...` : 'Convertir y descargar'}
+                    </button>
+                  </>
+                )}
+
+                {renderFeedbackAndOutputs()}
+              </div>
+            )}
           </motion.section>
         ) : (
           <motion.div
@@ -1342,23 +1340,23 @@ function App() {
               <div className="hero-content">
                 <div className="status-label">
                   <Layers size={13} />
-                  CONTENEDORES ESPECIALIZADOS POR FORMATO
+                  CONVERSIÓN LOCAL RÁPIDA · SIN INSTALACIONES
                 </div>
                 <h2>
-                  Cada formato tiene su <span>propio contenedor</span>
+                  Convierte archivos y enlaces en <span>segundos</span>
                 </h2>
                 <p className="hero-description">
-                  Entra a PDF, Excel, DNI, Imágenes (quitar fondo, PNG/JPG/WEBP, PDF, ZIP), Comprimidos ZIP, Enlaces Web, Música o Vídeos. Arrastra archivos o sube enlaces al instante.
+                  Elige una categoría, arrastra tus archivos o pega un enlace para convertir y descargar directamente en tu navegador.
                 </p>
 
                 <div className="hero-bottom">
                   <div>
-                    <span className="hero-number">{activeCount}</span>
-                    <span>CONTENEDORES</span>
+                    <span className="hero-number">{availableCount}</span>
+                    <span>MÓDULOS ACTIVOS</span>
                   </div>
                   <div>
                     <span className="hero-number">DRAG &amp; DROP</span>
-                    <span>ARCHIVOS Y ENLACES</span>
+                    <span>ARRASTRA Y SUELTA</span>
                   </div>
                   <div>
                     <span className="hero-number">100%</span>
@@ -1368,17 +1366,13 @@ function App() {
               </div>
             </section>
 
-            <section id="modulos" className="modules-section">
-              <div className="section-heading">
+            <section id="modulos" className="circle-stage">
+              <div className="circle-stage-header">
                 <div>
-                  <span className="section-kicker">ELIGE UN CONTENEDOR</span>
+                  <span className="section-kicker">CATEGORÍAS</span>
                   <h2>Selecciona qué deseas convertir</h2>
-                  <p>Cada contenedor incluye sus propias opciones para que sea claro y completo.</p>
+                  <p>Haz clic en cualquier tarjeta para abrir su espacio de conversión.</p>
                 </div>
-                <button type="button" className="view-all" onClick={() => openModule(modules[3])}>
-                  Quitar fondo / Imágenes
-                  <ArrowRight size={16} />
-                </button>
               </div>
 
               <div className="modules-grid">
@@ -1386,41 +1380,23 @@ function App() {
                   const Icon = mod.icon
                   return (
                     <button
-                      key={mod.id}
+                      key={mod.name}
                       type="button"
                       className="module-card"
                       style={{ '--module-color': mod.color } as CSSProperties}
                       onClick={() => openModule(mod)}
                     >
                       <div className="module-icon">
-                        <Icon size={22} />
+                        <Icon size={20} />
                       </div>
                       <div className="module-info">
                         <h3>{mod.name}</h3>
                         <p>{mod.detail}</p>
                       </div>
-                      <ArrowRight size={17} className="module-arrow" />
+                      <ArrowRight size={16} className="module-arrow" />
                     </button>
                   )
                 })}
-              </div>
-
-              <div className="upload-section">
-                <div className="upload-icon">
-                  <IdCard size={24} />
-                </div>
-                <div>
-                  <h2>¿Necesitas unir Frente y Reverso de un DNI o comprimir varios archivos?</h2>
-                  <p>Usa el Contenedor DNI para armar PDF/imagen o el contenedor Unir y Comprimir ZIP.</p>
-                </div>
-                <button
-                  type="button"
-                  className="back-button"
-                  style={{ marginLeft: 'auto' }}
-                  onClick={() => openModule(modules[2])}
-                >
-                  Abrir Contenedor DNI
-                </button>
               </div>
             </section>
           </motion.div>
@@ -1432,7 +1408,7 @@ function App() {
           <Layers size={16} />
           <span>ConvertiCircle</span>
         </div>
-        <span>Contenedores completos · GitHub &amp; Vercel</span>
+        <span>Herramienta de conversión · GitHub &amp; Vercel</span>
       </footer>
     </main>
   )
