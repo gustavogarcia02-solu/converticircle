@@ -3,38 +3,18 @@
 @layer base {
   :root {
     font-family: Inter, "Segoe UI", system-ui, sans-serif;
-    color: #f8fafc;
-    background-color: #080b18;
-    font-synthesis: none;
-    text-rendering: optimizeLegibility;
-    -webkit-font-smoothing: antialiased;
-  }
-
-  *,
-  *::before,
-  *::after {
-    box-sizing: border-box;
+    color: #0f172a;
+    background-color: #f1f5f9;
   }
 
   html,
   body,
   #root {
     margin: 0;
-    min-width: 320px;
     min-height: 100%;
-  }
-
-  body {
-    min-height: 100vh;
-    background-color: #080b18;
   }
 
   button {
     font: inherit;
   }
-}
-
-::selection {
-  background: #8b5cf6;
-  color: #ffffff;
 }
